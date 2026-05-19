@@ -1,0 +1,136 @@
+name: Validate Harbor Task
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  # -------------------------------------------------------------------------
+  # 1. Lint and schema-validate task.yaml
+  # -------------------------------------------------------------------------
+  lint-task-yaml:
+    name: Lint task.yaml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate YAML syntax
+        run: python -c "import yaml; yaml.safe_load(open('task.yaml'))"
+
+      - name: Validate manifest YAML syntax
+        run: python -c "import yaml; list(yaml.safe_load_all(open('environment/manifests/auth-role.yaml')))"
+
+      - name: Validate reference solution YAML syntax
+        run: python -c "import yaml; list(yaml.safe_load_all(open('reference-solution/auth-role.yaml.fixed')))"
+
+  # -------------------------------------------------------------------------
+  # 2. Grader unit tests against reference solution
+  # -------------------------------------------------------------------------
+  grader-unit-tests:
+    name: Grader – reference solution must pass
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pyyaml pytest
+
+      - name: Copy reference solution as the active manifest
+        run: cp reference-solution/auth-role.yaml.fixed environment/manifests/auth-role.yaml
+
+      - name: Run RBAC semantic check against reference solution
+        run: python grader/check_rbac_scope.py environment/manifests/auth-role.yaml
+
+      - name: Run RBAC tests against reference solution (no cluster needed)
+        run: pytest tests/test_rbac_minimal_privilege.py -v
+
+  # -------------------------------------------------------------------------
+  # 3. Broken state – pre-fix manifest must FAIL the tests
+  # -------------------------------------------------------------------------
+  grader-broken-state:
+    name: Grader – pre-fix manifest must fail
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pyyaml pytest
+
+      - name: Verify pre-fix manifest fails RBAC check (expected failure)
+        run: |
+          set +e
+          python grader/check_rbac_scope.py environment/manifests/auth-role.yaml
+          EXIT_CODE=$?
+          set -e
+          if [ $EXIT_CODE -eq 0 ]; then
+            echo "ERROR: Pre-fix manifest passed RBAC check – task is already solved!"
+            exit 1
+          fi
+          echo "Confirmed: pre-fix manifest correctly fails RBAC check."
+
+      - name: Verify pre-fix manifest fails RBAC tests (expected failure)
+        run: |
+          set +e
+          pytest tests/test_rbac_minimal_privilege.py -q
+          EXIT_CODE=$?
+          set -e
+          if [ $EXIT_CODE -eq 0 ]; then
+            echo "ERROR: Pre-fix manifest passed tests – task is already solved!"
+            exit 1
+          fi
+          echo "Confirmed: pre-fix manifest correctly fails tests."
+
+  # -------------------------------------------------------------------------
+  # 4. OPA policy validation (reference solution)
+  # -------------------------------------------------------------------------
+  opa-policy-check:
+    name: OPA policy – reference solution must allow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OPA
+        run: |
+          curl -L -o /usr/local/bin/opa \
+            https://openpolicyagent.org/downloads/v0.57.0/opa_linux_amd64_static
+          chmod +x /usr/local/bin/opa
+
+      - name: Install Python + pyyaml
+        run: pip install pyyaml
+
+      - name: Evaluate OPA policy against reference solution
+        run: |
+          python - <<'EOF'
+          import yaml, json, subprocess
+
+          with open("reference-solution/auth-role.yaml.fixed") as f:
+              docs = list(yaml.safe_load_all(f))
+          role = next(d for d in docs if d and d.get("kind") in ("Role", "ClusterRole"))
+          input_json = json.dumps(role)
+
+          result = subprocess.run(
+              ["opa", "eval",
+               "--data", "grader/policies/restrict-secret-access.rego",
+               "--stdin-input",
+               "--format", "json",
+               "data.harbor.rbac.allow"],
+              input=input_json, capture_output=True, text=True
+          )
+          print(result.stdout)
+          data = json.loads(result.stdout)
+          allowed = data["result"][0]["expressions"][0]["value"]
+          assert allowed, f"OPA returned allow=false for reference solution!\n{result.stdout}"
+          print("OPA allow=true for reference solution.")
+          EOF

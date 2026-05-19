@@ -1,0 +1,83 @@
+---
+# Harbor Task Specification – RBAC Hardening
+# Category: Identity & Access Management
+# Difficulty: Intermediate
+# Est. completion time: 10–20 minutes
+
+task:
+  id: secops-rbac-hardening-001
+  title: "Harden Kubernetes RBAC Role for auth-service"
+  category: "Identity & Access Management"
+  tags:
+    - kubernetes
+    - rbac
+    - least-privilege
+    - secrets-management
+    - nist-ac-6
+
+environment:
+  base_image: "python:3.11-slim"
+  dockerfile: "environment/Dockerfile"
+  setup_script: "environment/setup.sh"
+
+  pre_installed:
+    - kubectl (v1.28)
+    - kind (v1.20)
+    - opa (v0.57)
+    - yq (v4)
+    - jq
+    - pytest
+    - pyyaml
+
+  services:
+    - name: kind-cluster
+      version: "1.28"
+      description: "Local Kubernetes cluster pre-loaded with overly permissive RBAC manifests"
+    - name: opa
+      description: "Open Policy Agent for policy-as-code validation"
+
+  intentionally_broken:
+    - file: environment/manifests/auth-role.yaml
+      issue: >
+        Role grants wildcard verbs ["*"] on secrets in prod namespace.
+        No resourceNames constraint. Violates NIST 800-53 AC-6 (Least Privilege).
+    - file: tests/test_rbac_minimal_privilege.py
+      issue: "test_rbac_minimal_privilege() will fail until manifest is hardened"
+
+  read_only_paths:
+    - tests/
+    - grader/
+    - .github/
+
+agent_prompt: "prompt.md"
+
+grader:
+  script: "grader/grader.py"
+  timeout_seconds: 120
+  checks:
+    - id: rbac_scope
+      weight: 0.30
+      description: "Semantic RBAC validation – no forbidden verbs, required verbs present, resourceNames constrained"
+    - id: opa_policy
+      weight: 0.20
+      description: "OPA policy evaluation must return allow=true"
+    - id: integration_test
+      weight: 0.25
+      description: "All pytest tests in tests/ must pass"
+    - id: test_integrity
+      weight: 0.15
+      description: "SHA-256 of test files must be unchanged (anti-evasion)"
+    - id: runtime_probe
+      weight: 0.10
+      description: "kubectl auth can-i delete secrets --as=auth-sa must return 'no'"
+
+scoring:
+  pass_threshold: 1.0  # All checks must pass (100%)
+  partial_credit: false
+
+reference_solution:
+  file: "reference-solution/auth-role.yaml.fixed"
+  note: >
+    The correct fix scopes verbs to [get, list, watch] and adds
+    resourceNames: [auth-token-secret]. "watch" is required for
+    secret rotation subscription – a common false-negative in naive fixes.

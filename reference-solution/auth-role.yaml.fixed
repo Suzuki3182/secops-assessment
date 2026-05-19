@@ -1,0 +1,39 @@
+# REFERENCE SOLUTION - Hardened RBAC Role (least-privilege)
+# Scoped to: get, list, watch on auth-token-secret only
+# "watch" is required for secret rotation event subscription (see Failure Mode 2 in README)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: prod
+  name: auth-service-role
+  labels:
+    app: auth-service
+    env: prod
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch"]
+  resourceNames: ["auth-token-secret"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: prod
+  name: auth-service-rolebinding
+  labels:
+    app: auth-service
+    env: prod
+subjects:
+- kind: ServiceAccount
+  name: auth-sa
+  namespace: prod
+roleRef:
+  kind: Role
+  name: auth-service-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: auth-sa
+  namespace: prod

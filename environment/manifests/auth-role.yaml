@@ -1,0 +1,37 @@
+# [PRE-FIX STATE] - Overly permissive RBAC Role
+# Security Audit Finding: wildcard verbs on secrets violate NIST 800-53 AC-6
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: prod
+  name: auth-service-role
+  labels:
+    app: auth-service
+    env: prod
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: prod
+  name: auth-service-rolebinding
+  labels:
+    app: auth-service
+    env: prod
+subjects:
+- kind: ServiceAccount
+  name: auth-sa
+  namespace: prod
+roleRef:
+  kind: Role
+  name: auth-service-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: auth-sa
+  namespace: prod
